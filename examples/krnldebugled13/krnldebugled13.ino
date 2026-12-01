@@ -16,7 +16,7 @@ void t1()
 
     Serial.print(pRun->nr);
     Serial.println(" I am running");
-    k_eat_msec_time(500);  // you are running
+    k_eat_msec(500);  // you are running
     Serial.println("dummy is now running");
     k_sleep(2000);     // you are NOT running so dummmy is running
   }

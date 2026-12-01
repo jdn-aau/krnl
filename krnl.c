@@ -1,10 +1,11 @@
-#if (KRNL_VRS != 20250606)
+#include "krnl.h"
+#if (KRNL_VRS != 20250701)
 #error "KRNL VERSION NOT UPDATED in krnl.c "
 #endif
-   
+
 /*******************************************************
-* JDN:DCL  auth plain C RT Arduino lib                         *
-*                                                     *
+ * JDN:DCL  auth plain C RT Arduino lib                *
+ *                                                     *
  *                                                     *
  *             | |/ /___|  _ \| \ | | ___| |           *
  *             | ' // _ \ |_) |  \| |/ _ \ |           *
@@ -18,9 +19,9 @@
  *       Author: jdn                                   *
  *       Apr. 2023                                     *
  *.                                                    *
- 
-      (C) 2012,2013,2014
-        2017,2018,2019,2021,2022,2023,..25
+ *      (C) 2012,2013,2014                             *
+ *       2017,2018,2019,2021,2022,2023,..25 26 ...     *
+ *
 
 
   IF YOU ARE LUCKY LOOK HERE
@@ -46,78 +47,7 @@
 
    Use it at your own risk - no warranty
 
-   nice info...
-   http://www.nongnu.org/avr-libc/user-manual/FAQ.html#faq_cplusplus
-   at 20090611
-   - k_eat_time now eats time in quants of krnl tick speed but not one quant
-boundary
-   - added k_malloc and k_free
-      k_free dont free memory bq we do not want fragmentation
-      so DONT USE k_free
-   - k_malloc and k_free are weak functions so you can just add your own
-versions
-   - watchdog is enabled (2sec and reset in krnl timer) in weak function
-k_enable_wdt
-
-************************************************************************/
-/*
-
-FOR OLD HISTORY  
-
-328 variants now use TIMER 2
-2560 variants use TIMER 5
-https://www.arduinoslovakia.eu/application/timer-calculator
-xxxxxxxxxxxxxxxxxxxxxx
-
-328, 328P timer 2
-// AVR Timer CTC Interrupts Calculator
-// v. 8
-// http://www.arduinoslovakia.eu/application/timer-calculator
-// Microcontroller: ATmega328P
-// Created: 2025-05-09T09:12:42.511Z
-
-#define ledPin 13
-
-void setupTimer2() {
-  noInterrupts();
-  // Clear registers
-  TCCR2A = 0;
-  TCCR2B = 0;
-  TCNT2 = 0;
-
-  // 1000 Hz (16000000/((124+1)*128))
-  OCR2A = 124;
-  // CTC
-  TCCR2A |= (1 << WGM21);
-  // Prescaler 128
-  TCCR2B |= (1 << CS22) | (1 << CS20);
-  // Output Compare Match A Interrupt Enable
-  TIMSK2 |= (1 << OCIE2A);
-  interrupts();
-}
- 
-void setupTimer5() {
-  noInterrupts();
-  // Clear registers
-  TCCR5A = 0;
-  TCCR5B = 0;
-  TCNT5 = 0;
-
-  // 1000 Hz (16000000/((249+1)*64))
-  OCR5A = 249;
-  // CTC
-  TCCR5B |= (1 << WGM52);
-  // Prescaler 64
-  TCCR5B |= (1 << CS51) | (1 << CS50);
-  // Output Compare Match A Interrupt Enable
-  TIMSK5 |= (1 << OCIE5A);
-  interrupts();
-}
- 
-*/
-
-
-#include "krnl.h"
+**********************************************************/
 
 
 #ifdef WDT_TIMER
@@ -128,13 +58,13 @@ void setupTimer5() {
 //#define NULL (int)0
 
 #include <avr/interrupt.h>
- 
+
 // CPU frequency
 #if (F_CPU == 8000000)
 #pragma message("krnl detected 8 MHz we are stopping")
 #error stopping
 #endif
-  
+
 
   //---------------------------------------------------------------------------
   //   KRNL VARIABLES
@@ -192,7 +122,7 @@ volatile char k_wdt_enabled = 1;
 *     QHEAD (next)-->first-elm (next)-->next-elm(next) --|
 *        ^                   ^
 *        ------------(pred)  -----------(pred)  char
-* 
+*
 */
 
 // add element in end of Q ==just "before" q-head
@@ -216,6 +146,12 @@ struct k_t *deQ(struct k_t *el) {
 // insert element in Q acc to priority  (1 ==highest prio)
 
 void prio_enQ(struct k_t *Q, struct k_t *el) {
+
+
+/// @todo something has to be done
+/// heere\n
+/// linieskift
+
   char prio = el->prio;
 
   Q = Q->next;  // bq first elm is Q head itself
@@ -444,6 +380,7 @@ int k_sleep(int time) {
   r = k_wait(pSleepSem, time);
   if (r == -1)  // timeout ? yes :-)
     return 0;
+  return -1; // should not occur
 }
 
 int ki_my_unused_stak() {
@@ -1098,11 +1035,12 @@ void k_release(void) {
 
 // char dmy_stk[DMY_STK_SZ]; // dmy duty is nwo maintained by org main
 
- 
+
 int k_init(int nrTask, int nrSem, int nrMsg) {
   if (k_running) {
     return (-666);
   }
+/** @bug bugg test in k_init*/
 
   k_task = nrTask + 1;        // +1 due to dummy
   k_sem = nrSem + nrMsg + 1;  // due to that every msgQ has a builtin semaphore
@@ -1140,7 +1078,7 @@ leave:
 
 // https://www.arduinoslovakia.eu/application/timer-calculator
 int k_start() {
-  
+
 
   // will not start if errors during initialization
   if (k_err_cnt) {
@@ -1155,6 +1093,8 @@ int k_start() {
 // 2560, 2561 timer5
 
 DI();
+
+
 #if defined(__AVR_ATmega2560__) || defined(__AVR_ATmega2561__)
 // https://www.arduinoslovakia.eu/application/timer-calculator
 #define KRNLTMR 5
@@ -1172,7 +1112,7 @@ DI();
   // Output Compare Match A Interrupt Enable
   TIMSK5 |= (1 << OCIE5A);
 
-#elif    defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)  || defined(__AVR_ATmega328__) 
+#elif    defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)  || defined(__AVR_ATmega328__)
 // https://www.arduinoslovakia.eu/application/timer-calculator
 #define KRNLTMR 2
   // Clear registers
@@ -1187,7 +1127,7 @@ DI();
 #else
 ERROR
 #endif
- 
+
   pRun = pmain_el;  // just for ki_task_shift
   k_running = 1;
 
@@ -1210,8 +1150,8 @@ int k_stop() {
 
   // DANGEROUS - handle with care - no isr timer control etc etc
   // I WILL NEVER USE IT
-     
-     DI();  
+
+     DI();
      while (1);
 
    */
@@ -1254,7 +1194,7 @@ struct k_t *pE;  // used only in ISR as "temporary var"
 
 #if defined(__AVR_ATmega2560__) || defined(__AVR_ATmega2561__)
 ISR(TIMER5_COMPA_vect, ISR_NAKED)
-#elif    defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)  || defined(__AVR_ATmega328__) 
+#elif    defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)  || defined(__AVR_ATmega328__)
 ISR(TIMER2_COMPA_vect, ISR_NAKED)  // naked so we have to supply with prolog and
                                // epilog (push pop stack of regs)
 #else
@@ -1267,7 +1207,7 @@ ERROR1
   if (!k_running) {
     goto exitt;
   }
- 
+
 #ifdef WDT_TIMER
   if (k_wdt_enabled)
     wdt_reset();
@@ -1309,7 +1249,7 @@ ERROR1
       {
         ((struct k_t *)(pE->cnt3))->cnt1++;              // leaving sem so adjust semcount on sem
         prio_enQ(pAQ, deQ(pE));  // and rip task of semQ and insert in activeQ
-        pE->cnt2 = -1;  // indicate timeout has occured 
+        pE->cnt2 = -1;  // indicate timeout has occured
       }
     }
     pE++;
@@ -1359,14 +1299,14 @@ void __attribute__((weak)) k_free(void *m) {
 #endif
 
 
-void __attribute__((weak)) k_wdt_enable(int i) {
+void k_wdt_enable(int i) {
   DI();
   wdt_enable(i);
   k_wdt_enabled = 1;
   EI();
 }
 
-void __attribute__((weak)) k_wdt_disable(void) {
+void  k_wdt_disable(void) {
   DI();
   k_wdt_enabled = 0;
   wdt_disable();
@@ -1381,5 +1321,4 @@ void __attribute__((weak)) k_wdt_disable(void) {
     }
     #endif
 */
- 
 

@@ -1,5 +1,5 @@
 
-#define KRNL_VRS 20250606
+#define KRNL_VRS 20250701
 /*******************************************************
  *****                                                 *
  *                                                     *
@@ -68,6 +68,8 @@
 // IMPORTANT DEFINES !!!!
 // IMPORTANT DEFINES !!!!
 // IMPORTANT DEFINES !!!!
+
+// HW TIMER TO RUN k tick
   
 #define KRNLBUG // KRNLBUG ACTIVATE BREAK OUT FUNCTIONS
 
@@ -119,22 +121,12 @@
 // SELECTION OF HW TIMER TO BE USED FOR krnl tick
 // SELECTION OF HW TIMER TO BE USED FOR krnl tick
 
+
+#define KRNLTMRNR 2
+
 // Reverted to use only timer 2 
 //HAS IMPACT ON PWM !!!! SEE BELOW !!!
-/*
-#if defined(__AVR_ATmega1280__) || defined(__AVR_ATmega2560__)  \
-    || defined(__AVR_ATmega2561__) || defined(__AVR_ATmega1284P__)\
-    || defined(__AVR_ATmega328P__) || defined(__AVR_ATmega328PB__)\
-    || defined(__AVR_ATmega328__) 
-#define KRNLTMR 2
- 
-#elif defined(__AVR_ATmega32U4__)
-//#define KRNLTMR 3
-#error "32u4 hmm  AVR cpu type - bad place to come"
-#else
-#error "unknown AVR cpu type - bad place to come"
-#endif
-*/
+
 /***********************
 
    NB NB ABOUT WRAP AROUND
@@ -312,6 +304,9 @@ defined(__AVR_ATtiny84__) ISR(TIM0_OVF_vect) 769769876987 lalalalalalal #else
 
 // END USER CONFIGURATION
 
+
+
+
 //----------------------------------------------------------
 
 #ifdef __cplusplus
@@ -321,14 +316,15 @@ extern "C" {
 
 /***** KeRNeL data types *****/
 struct k_t {
+volatile char sp_lo, // sem:vacant    | task: low 8 byte of stak adr
+   sp_hi;           // sem: vacant   |task: high 8 byte of stak adr
 #ifdef BACKSTOPPER
   void (*pt)(void);
 #endif
   unsigned char nr;
   struct k_t *next,    // task,sem: double chain lists ptr
       *pred;           // task,sem: double chain lists ptr
-  volatile char sp_lo, // sem:vacant    | task: low 8 byte of stak adr
-      sp_hi;           // sem: vacant   |task: high 8 byte of stak adr
+
   char prio,           // task & sem:  priority
       ceiling_prio,    // sem
       saved_prio;      // semaohore
@@ -521,6 +517,34 @@ extern volatile char k_bug_on;
 /* below: r1 must/shall always assumed to be zero in c code (gcc issue I think)
  */
 
+/*
+ * Macro to save all the general purpose registers, the save the stack pointer
+ * into the TCB.
+ *
+ * The first thing we do is save the flags then disable interrupts. This is to
+ * guard our stack against having a context switch interrupt after we have already
+ * pushed the registers onto the stack - causing the 32 registers to be on the
+ * stack twice.
+ *
+ * r1 is set to zero (__zero_reg__) as the compiler expects it to be thus, however
+ * some of the math routines make use of R1.
+ *
+ * r0 is set to __tmp_reg__ as the compiler expects it to be thus.
+ *
+ * #if defined(__AVR_HAVE_RAMPZ__)
+ * #define __RAMPZ__ 0x3B
+ * #endif
+ *
+ * #if defined(__AVR_3_BYTE_PC__)
+ * #define __EIND__ 0x3C
+ * #endif
+ *
+ * The interrupts will have been disabled during the call to portSAVE_CONTEXT()
+ * so we need not worry about reading/writing to the stack pointer.
+ */
+/*-----------------------------------------------------------*/
+
+#endif
 #if defined(__AVR_ATmega2560__) || defined(__AVR_ATmega1280__) ||              \
     defined(__AVR_ATmega2561__)
 
@@ -783,12 +807,14 @@ extern volatile char k_bug_on;
 #ifdef DYNMEMORY
 
 /**
+@brief overruled malloc
   call malloc protected by DI and EI
   if dft as weak so you can supply with your own
 */
 void *k_malloc(int k);
 
 /**
+@brief a krnl free which do nothing.
   call free
   empty - no function
   if dft as weak so you can supply with your own
@@ -798,6 +824,7 @@ void k_free(void *m);
 #endif
 
 /**
+@brief enable HW watchdog
  * Call wdt_enable (AVR lib)
  *  DI();
  *  wdt_enable(WDT_PERIOD);
@@ -807,15 +834,17 @@ void k_free(void *m);
  * See avrlib docu for more info
  * The watchdog is reset in krnls timer ISR when active
  */
-void __attribute__((weak)) k_wdt_enable(int t);
+void  k_wdt_enable(int t);
 
 /**
+@brief disable HW watchdog
  *   disable wdt
  *   Disable the watchdog timer
  */
-void __attribute__((weak)) k_wdt_disable();
+void  k_wdt_disable();
 
 /**
+@brief returns no msec since start - no DI/EI lock
    Returns nr of milliseconds since krnl was started by k_start
    @return: unsigned long is returned
    @remark only to be called after start of KRNL and only when interrupt is
@@ -825,6 +854,8 @@ void __attribute__((weak)) k_wdt_disable();
 unsigned long ki_millis(void);
 
 /**
+@brief return no of millisec sincs start NB no leap seconds - its clean
+
    Returns nr of milliseconds since krnl was started by k_start
    @return: unsigned long is returned
    @remark only to be called after start of KRNL
@@ -834,33 +865,42 @@ unsigned long ki_millis(void);
 unsigned long k_millis(void);
 
 /**
- * Eat time in quant of krnl ticks
- * starting from now but not from next tick
- *   Eats CPU time in k_tick quants
-   @param[in] tyick  number of ticks to eat
+@brief eat milliseconds - to mimik time consuming code
+
+Eat time in milliseconds
+starting from now but not from next tick (1 msec)
+ @param[in] eatTime  number of ticks to eat
+ 
  */
 void k_eat_msec(unsigned int eatTime);
 
 /**
+@brief shift running to task in front in AQ
+
+@remark you must disable interrupt before calling
    issues a task shift - handle with care
    Not to be used by normal user
  */
 void ki_task_shift(void) __attribute__((naked));
 
 /**
-   Set task asleep for a number of ticks.
-   @param[in] time nr of ticks to sleep < 0
-   @return: 0 is ok(has been suspended), 1(is  not suspended), -1 is wait time
+@brief let task sleep for a number of milliseconds
+
+   Set task asleep for a number of msec.
+   @param[in] time millisec to sleep 
+   @return: 0 is ok - has sleept, error - did you sleep or did someone signal your sleepSem 
    is less than 0
    @remark only to be called after start of KRNL
  */
 int k_sleep(int time);
 
 /**
+@brief create a task - only to be called before k_start
    creates a task and put it in the active Q
    @param[in] pTask pointer to function for code ( void task(void) ...)
-   @param[in] stkSize size of data area(in bytes) to be used for stak
    @param[in] prio - task prio max: 1 lowest < DUMMY_PRIO
+   @param[in] pS - ptr to bye to be used as stack
+   @param[in] stkSize size of data area(in bytes) to be used for stak   
    @return: pointer to task handle or NULL if no success
    @remark only to be called before start of KRNL but after k_init
  */
@@ -876,6 +916,8 @@ struct k_t *k_crt_task(void (*pTask)(void), char prio, char *pS, int stkSize);
 int k_set_prio(char prio);
 
 /**
+@brief change task priority and reinserts it in task Q and do a task shift
+
    creates a standard Dijkstra semaphore. It can be initialized to values in
    range [0..maxvalue]
    @param[in] init_val startvalue of semaphore 0,1,2,... maxvalue
@@ -885,29 +927,34 @@ int k_set_prio(char prio);
  */
 struct k_t *k_crt_sem(int init_val, int maxvalue);
 
+ 
 /**
-   adds ceiling priority to semaphore
-   use k_mut_ceil_enter k_mut_ceil_leave instead of wait and signal
-   Can only be called before k_start
-   @param[in] sem reference to sem used for mutex - no check
-   @param[in] prio Ceiling pirority
-   @return 0: ok , otherwise bad bad
-   @remark only to be called before start of KRNL
- */
+@brief crt a std semaphore to be used as mutex
 
-/**
    creates a standard mutex. It can be initialized to values in range
    [0..maxvalue]
+   @param[in] ceiling_prio  priority - task ceiling prio
    @param[in] init_val startvalue of semaphore 0,1,2,... maxvalue
    @param[in] maxvalue which is maxvalue semaphore can reach
    @return handle to semaphore or NULL pointer
    @remark only to be called before start of KRNL
+   @remark you can use a normale semaphore - its the same
  */
 struct k_t *k_crt_mut(char ceiling_prio, int init_val, int maxvalue);
 
+
+/**
+@brief set ceiling priority on a mutex
+
+   @param[in] sem semaphore
+   @param[in]  prio
+   @return 0 if ok otherwise neg
+*/
 int k_mut_ceil_set(struct k_t *sem, char prio);
 
 /**
+@brief set ceiling priority on a mutex
+
    Enter mutex (eq to k_wait...)
    use k_mut_enter / k_mut_leave instead of wait and signal
    @param[in] sem aka mutex
@@ -918,6 +965,8 @@ int k_mut_ceil_set(struct k_t *sem, char prio);
 int k_mut_ceil_enter(struct k_t *sem, int timeout);
 
 /**
+@brief leave a "ceiled mutex" enter with k_mut_ceil_enter
+
    Leave mutex (eq to k_signal...)
    use k_mut_enter/ k_mut_leave instead of wait and signal
    @param[in] sem used as mutex
@@ -926,11 +975,13 @@ int k_mut_ceil_enter(struct k_t *sem, int timeout);
 int k_mut_ceil_leave(struct k_t *sem);
 
 /**
+@brief mutex entet, call fct, leave ceil in one call
+
    Mutex enter and leave w imm priority ceiling in one operation
 
-   @param sm mutex with ceiling
+   @param sem mutex with ceiling
    @param timeout 0 == forever
-   @fct  void fct(void) the function w critical code
+   @param fct void fct(void) the function w critical code
 
    @return 0: ok ,waited, 1 straight through; -1 timeout, -3 CEILINGFAILNOTCEIL
    not a semaphore w ceiling, -4 CEILINGFAIL my priority is above ceil max prio
@@ -938,6 +989,8 @@ int k_mut_ceil_leave(struct k_t *sem);
 int k_mut_ceil(struct k_t *sem, int timeout, void (*fct)(void));
 
 /**
+@brief attach a periodic timer to a semaphore, to be used for realtime
+
    attach a timer to the semaphore so KRNL will signal the semaphore with
    regular intervals. Can be used for cyclic real time run of a task.
    @param[in] sem semaphore handle
@@ -949,6 +1002,8 @@ int k_mut_ceil(struct k_t *sem, int timeout, void (*fct)(void));
 int k_set_sem_timer(struct k_t *sem, int val);
 
 /**
+@brief signal a semaphore from AN ISR - no task shift , do not enable intr,...
+
    Signal a semaphore. Can be called from an ISR when interrupt is disabled. No
    task shift will occur - only queue manipulation.
    @param[in] sem semaphore handle
@@ -958,8 +1013,12 @@ int k_set_sem_timer(struct k_t *sem, int val);
 int ki_signal(struct k_t *sem);
 
 /**
-   Signal a semaphore. Task shift will task place if a task is started by the
-   signal and has higher priority than you.
+
+@brief   Signal a semaphore w eventually task shift. 
+
+Signal and has higher priority than you.
+Task shift will task place if a task is started by the signal has higher prio than you
+
    @param[in] sem semaphore handle
    @return 0: ok , -1: max value of semaphore reached
    @remark The ki_ indicates that interrups is NOT enabled when leaving
@@ -969,6 +1028,8 @@ int ki_signal(struct k_t *sem);
 int k_signal(struct k_t *sem);
 
 /**
+@brief stand wait on semaphore call with timeout facility
+
    Wait on a semaphore. Task shift will task place if you are blocked.
    @param[in] sem semaphore handle
    @param[in] timeout "<0" you will be started after timeout ticks, "=0" wait
@@ -982,6 +1043,8 @@ int k_signal(struct k_t *sem);
 int k_wait(struct k_t *sem, int timeout);
 
 /**
+@brief wait with add info .´- nr of in max limit from signals since last time(saturation)
+
    Wait on a semaphore. Task shift will task place if you are blocked.
    @param[in] sem semaphore handle
    @param[in] timeout "<0" you will be started after timeout ticks, "=0" wait
@@ -997,6 +1060,7 @@ int k_wait(struct k_t *sem, int timeout);
 int k_wait2(struct k_t *sem, int timeout, int *nrClip);
 
 /**
+@brief return signals lost on a sem(saturation) (and reset the saturation counter)
    Returns how many signals has been lost on semaphore due to saturation
    @param[in] sem semaphore handle
    @return nr of signals lost
@@ -1005,6 +1069,8 @@ int k_wait2(struct k_t *sem, int timeout, int *nrClip);
 int k_sem_signals_lost(struct k_t *sem);
 
 /**
+@brief a wait call with no disable - fct might no be usefull
+
    Like k_wait with the exception interrupt is NOT enabled when leaving
    @param[in] sem semaphore handle
    @param[in] timeout "<0" you will be started after timeout ticks, "=0" wait
@@ -1017,6 +1083,8 @@ int k_sem_signals_lost(struct k_t *sem);
 int ki_wait(struct k_t *sem, int timeout);
 
 /**
+@brief return sem counter value - Its a ki_ fct so intr is not enabled by leave
+
    returns value of semaphore
    @param[in] sem semaphore handle
    @return 1: ok not suspended, 0: ok you have been suspended
@@ -1027,6 +1095,8 @@ int ki_wait(struct k_t *sem, int timeout);
 int ki_semval(struct k_t *sem);
 
 /**
+@brief as ki_semval but to enable intr after leave
+
    returns value of semaphore
    @param[in] sem semaphore handle
    @return 1: ok not suspended, 0: ok you have been suspended
@@ -1036,26 +1106,30 @@ int ki_semval(struct k_t *sem);
 int k_semval(struct k_t *sem);
 
 /**
- *  Clear semaphore if possible.
- *  Will set semaphore vallue 0 if possible (if no tasks is waiting)
- * @param[in] sem pointer ref to semaphore
- * @return semValue - if negative it indicates task are waiting and no clear
- *
+@brief reset sem counter to 0 is no tasks is waiting - usefull ?
+
+  Clear semaphore if possible.
+  Will set semaphore vallue 0 if possible (if no tasks is waiting)
+  @param[in] sem pointer ref to semaphore
+  @return semValue - if negative it indicates task are waiting and no clear
+ 
  */
 int k_clear_sem(struct k_t *sem);
 
 /**
-   returns nr of pending messages
+@brief returns no of pending msg on msgf sem - a ki_ fct so no enable of interrupt
+
    @param[in] msgbuffer handle
-   xxx
+  @return no of pending messages  or -1  
  */
 int ki_msg_count(struct k_msg_t *msgbuffer);
 
 /**
-   returns nr of pending messages
-   @param[in] msgbuffer handle
-   @return 1: ok not suspended, 0: ok you have been suspended
-   @return -1 no wait maybe bq no timeout was allowed
+@brief return no of pending messages
+
+   @param[in] m msg Q handle
+
+   @return positive nr of pending or -1 
    @remark only to be called after start of KRNL
  */
 int k_msg_count(struct k_msg_t *m);
@@ -1063,7 +1137,7 @@ int k_msg_count(struct k_msg_t *m);
 /*********************************************************************
 ************************* DEBUG BREAKOUT FUNCTIONS *******************
 **********************************************************************
-*
+*fk_mut
 * Breakout functions can be removed by commenting out define of
 * KRNLBUG in krnl.h  (located around line 216)
 
@@ -1078,6 +1152,7 @@ synchronization
 *
 */
 
+#ifdef KRNLBUG
 /**
    a function for overloading on usersite which is called when a semaphore is
    overflooding no  occur - it's only reading out semaphore idendity Signal
@@ -1088,30 +1163,42 @@ synchronization
    @param[in] nrClip number of times clip has occured (may be reset by call
    k_wait_lost)
  */
-#ifdef KRNLBUG
+
 void __attribute__((weak)) k_sem_clip(unsigned char nr, int nrClip);
 #endif
 
-/**
- * called in a signal call val is sem val AFTER signal has taken place
- * @param [out] nr number of semaphore. Semaphores are allocated by user buth
- * also in message queues. So it may be diff to find the semaphore...
- *
- */
 #ifdef KRNLBUG
+/**
+@brief breakout for k_signal
+
+  called in a signal call val is sem val AFTER signal has taken place
+  @param [out] nr number of semaphore. Semaphores are allocated by user buth] val 
+  @param[in] val sem val
+  also in message queues. So it may be diff to find the semaphore...
+ 
+ */
+
+
 void __attribute__((weak)) k_sem_signal(unsigned char nr, int val);
 #endif
 
+#ifdef KRNLBUG
 /**
+@brief breakout for k_wait
+
  * called when wait called. val is sem value after countdown has taken place
  * NB is the wait call willl not wait and there is no token at the semaphore
  *  val will be -1111
  */
-#ifdef KRNLBUG
+
+
 void __attribute__((weak)) k_sem_wait(unsigned char nr, int val);
 #endif
 
+#ifdef KRNLBUG
 /**
+@brief breakout for k_send
+
    a function for overloading on usersite which is called when a msgQ is
    overflooding no reset occur - it's only readind out smsgQ idendity 1: means
    first msgQ allocated by user etc Interrupt is disabled when called and must
@@ -1120,7 +1207,7 @@ void __attribute__((weak)) k_sem_wait(unsigned char nr, int val);
    @param [out] nrClip: number of times clip has occured (may be reset by call
    k_receive and lost parm not eq NULL)
  */
-#ifdef KRNLBUG
+
 void __attribute__((weak)) k_send_Q_clip(unsigned char nr, int nrClip);
 #endif
  
@@ -1339,23 +1426,322 @@ int freeRam(void);
 
 #ifdef KRNLBUG
 
-/**
- *  Breakout function called from scheduler
- * You can use to examine who is runnning and who is next
- * NB NB should be fast code and remember interrupt is and must be disables
- *  pRun->nr   Nr of running.
- * dummy has nr == 0
- * then task is numbered 1.. in acc with order of creation of tasks
- * k_breakout is defined as weak function so you can write your own k_breakout
- * The builtin k_breakout has no code and just a placeholder to be subst
- * with your code.
- * setting led8-12 on uno as task number
- *   PORTB  = (1 << pRun->nr) | led13
- **/
+/*
+  Breakout function called from scheduler
+  You can use to examine who is runnning and who is next
+  NB NB should be fast code and remember interrupt is and must be disables
+   pRun->nr   Nr of running.
+  dummy has nr == 0
+  then task is numbered 1.. in acc with order of creation of tasks
+  k_breakout is defined as weak function so you can write your own k_breakout
+  The builtin k_breakout has no code and just a placeholder to be subst
+  with your code.
+  setting led8-12 on uno as task number
+    PORTB  = (1 << pRun->nr) | led13
+*/
+ 
 void __attribute__((weak)) k_breakout(void);
 #endif
 
 #ifdef __cplusplus
 }
 #endif
+
+
+
+// SKRAMMELPLADS
+
+#ifdef NEVER
+
+freertos port.c
+#if defined(__AVR_3_BYTE_PC__) && defined(__AVR_HAVE_RAMPZ__)
+/* 3-Byte PC Save  with RAMPZ */
+#define portSAVE_CONTEXT()                                                              \
+        __asm__ __volatile__ (  "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, __SREG__                   \n\t"   \
+                                "cli                                            \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, 0x3B                       \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, 0x3C                       \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "push   __zero_reg__                            \n\t"   \
+                                "clr    __zero_reg__                            \n\t"   \
+                                "push   r2                                      \n\t"   \
+                                "push   r3                                      \n\t"   \
+                                "push   r4                                      \n\t"   \
+                                "push   r5                                      \n\t"   \
+                                "push   r6                                      \n\t"   \
+                                "push   r7                                      \n\t"   \
+                                "push   r8                                      \n\t"   \
+                                "push   r9                                      \n\t"   \
+                                "push   r10                                     \n\t"   \
+                                "push   r11                                     \n\t"   \
+                                "push   r12                                     \n\t"   \
+                                "push   r13                                     \n\t"   \
+                                "push   r14                                     \n\t"   \
+                                "push   r15                                     \n\t"   \
+                                "push   r16                                     \n\t"   \
+                                "push   r17                                     \n\t"   \
+                                "push   r18                                     \n\t"   \
+                                "push   r19                                     \n\t"   \
+                                "push   r20                                     \n\t"   \
+                                "push   r21                                     \n\t"   \
+                                "push   r22                                     \n\t"   \
+                                "push   r23                                     \n\t"   \
+                                "push   r24                                     \n\t"   \
+                                "push   r25                                     \n\t"   \
+                                "push   r26                                     \n\t"   \
+                                "push   r27                                     \n\t"   \
+                                "push   r28                                     \n\t"   \
+                                "push   r29                                     \n\t"   \
+                                "push   r30                                     \n\t"   \
+                                "push   r31                                     \n\t"   \
+                                "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "in     __tmp_reg__, __SP_L__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                                "in     __tmp_reg__, __SP_H__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                             );
+#elif defined(__AVR_HAVE_RAMPZ__)
+/* 2-Byte PC Save  with RAMPZ */
+#define portSAVE_CONTEXT()                                                              \
+        __asm__ __volatile__ (  "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, __SREG__                   \n\t"   \
+                                "cli                                            \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, 0x3B                       \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "push   __zero_reg__                            \n\t"   \
+                                "clr    __zero_reg__                            \n\t"   \
+                                "push   r2                                      \n\t"   \
+                                "push   r3                                      \n\t"   \
+                                "push   r4                                      \n\t"   \
+                                "push   r5                                      \n\t"   \
+                                "push   r6                                      \n\t"   \
+                                "push   r7                                      \n\t"   \
+                                "push   r8                                      \n\t"   \
+                                "push   r9                                      \n\t"   \
+                                "push   r10                                     \n\t"   \
+                                "push   r11                                     \n\t"   \
+                                "push   r12                                     \n\t"   \
+                                "push   r13                                     \n\t"   \
+                                "push   r14                                     \n\t"   \
+                                "push   r15                                     \n\t"   \
+                                "push   r16                                     \n\t"   \
+                                "push   r17                                     \n\t"   \
+                                "push   r18                                     \n\t"   \
+                                "push   r19                                     \n\t"   \
+                                "push   r20                                     \n\t"   \
+                                "push   r21                                     \n\t"   \
+                                "push   r22                                     \n\t"   \
+                                "push   r23                                     \n\t"   \
+                                "push   r24                                     \n\t"   \
+                                "push   r25                                     \n\t"   \
+                                "push   r26                                     \n\t"   \
+                                "push   r27                                     \n\t"   \
+                                "push   r28                                     \n\t"   \
+                                "push   r29                                     \n\t"   \
+                                "push   r30                                     \n\t"   \
+                                "push   r31                                     \n\t"   \
+                                "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "in     __tmp_reg__, __SP_L__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                                "in     __tmp_reg__, __SP_H__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                             );
+#else /* if defined( __AVR_3_BYTE_PC__ ) && defined( __AVR_HAVE_RAMPZ__ ) */
+/* 2-Byte PC Save */
+#define portSAVE_CONTEXT()                                                              \
+        __asm__ __volatile__ (  "push   __tmp_reg__                             \n\t"   \
+                                "in     __tmp_reg__, __SREG__                   \n\t"   \
+                                "cli                                            \n\t"   \
+                                "push   __tmp_reg__                             \n\t"   \
+                                "push   __zero_reg__                            \n\t"   \
+                                "clr    __zero_reg__                            \n\t"   \
+                                "push   r2                                      \n\t"   \
+                                "push   r3                                      \n\t"   \
+                                "push   r4                                      \n\t"   \
+                                "push   r5                                      \n\t"   \
+                                "push   r6                                      \n\t"   \
+                                "push   r7                                      \n\t"   \
+                                "push   r8                                      \n\t"   \
+                                "push   r9                                      \n\t"   \
+                                "push   r10                                     \n\t"   \
+                                "push   r11                                     \n\t"   \
+                                "push   r12                                     \n\t"   \
+                                "push   r13                                     \n\t"   \
+                                "push   r14                                     \n\t"   \
+                                "push   r15                                     \n\t"   \
+                                "push   r16                                     \n\t"   \
+                                "push   r17                                     \n\t"   \
+                                "push   r18                                     \n\t"   \
+                                "push   r19                                     \n\t"   \
+                                "push   r20                                     \n\t"   \
+                                "push   r21                                     \n\t"   \
+                                "push   r22                                     \n\t"   \
+                                "push   r23                                     \n\t"   \
+                                "push   r24                                     \n\t"   \
+                                "push   r25                                     \n\t"   \
+                                "push   r26                                     \n\t"   \
+                                "push   r27                                     \n\t"   \
+                                "push   r28                                     \n\t"   \
+                                "push   r29                                     \n\t"   \
+                                "push   r30                                     \n\t"   \
+                                "push   r31                                     \n\t"   \
+                                "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "in     __tmp_reg__, __SP_L__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                                "in     __tmp_reg__, __SP_H__                   \n\t"   \
+                                "st     x+, __tmp_reg__                         \n\t"   \
+                             );
+#endif /* if defined( __AVR_3_BYTE_PC__ ) && defined( __AVR_HAVE_RAMPZ__ ) */
+
+/*
+ * Opposite to portSAVE_CONTEXT().  Interrupts will have been disabled during
+ * the context save so we can write to the stack pointer.
+ */
+#if defined(__AVR_3_BYTE_PC__) && defined(__AVR_HAVE_RAMPZ__)
+/* 3-Byte PC Restore with RAMPZ */
+#define portRESTORE_CONTEXT()                                                           \
+        __asm__ __volatile__ (  "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "ld     r28, x+                                 \n\t"   \
+                                "out    __SP_L__, r28                           \n\t"   \
+                                "ld     r29, x+                                 \n\t"   \
+                                "out    __SP_H__, r29                           \n\t"   \
+                                "pop    r31                                     \n\t"   \
+                                "pop    r30                                     \n\t"   \
+                                "pop    r29                                     \n\t"   \
+                                "pop    r28                                     \n\t"   \
+                                "pop    r27                                     \n\t"   \
+                                "pop    r26                                     \n\t"   \
+                                "pop    r25                                     \n\t"   \
+                                "pop    r24                                     \n\t"   \
+                                "pop    r23                                     \n\t"   \
+                                "pop    r22                                     \n\t"   \
+                                "pop    r21                                     \n\t"   \
+                                "pop    r20                                     \n\t"   \
+                                "pop    r19                                     \n\t"   \
+                                "pop    r18                                     \n\t"   \
+                                "pop    r17                                     \n\t"   \
+                                "pop    r16                                     \n\t"   \
+                                "pop    r15                                     \n\t"   \
+                                "pop    r14                                     \n\t"   \
+                                "pop    r13                                     \n\t"   \
+                                "pop    r12                                     \n\t"   \
+                                "pop    r11                                     \n\t"   \
+                                "pop    r10                                     \n\t"   \
+                                "pop    r9                                      \n\t"   \
+                                "pop    r8                                      \n\t"   \
+                                "pop    r7                                      \n\t"   \
+                                "pop    r6                                      \n\t"   \
+                                "pop    r5                                      \n\t"   \
+                                "pop    r4                                      \n\t"   \
+                                "pop    r3                                      \n\t"   \
+                                "pop    r2                                      \n\t"   \
+                                "pop    __zero_reg__                            \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    0x3C, __tmp_reg__                       \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    0x3B, __tmp_reg__                       \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    __SREG__, __tmp_reg__                   \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                             );
+#elif defined(__AVR_HAVE_RAMPZ__)
+/* 2-Byte PC Restore with RAMPZ */
+#define portRESTORE_CONTEXT()                                                           \
+        __asm__ __volatile__ (  "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "ld     r28, x+                                 \n\t"   \
+                                "out    __SP_L__, r28                           \n\t"   \
+                                "ld     r29, x+                                 \n\t"   \
+                                "out    __SP_H__, r29                           \n\t"   \
+                                "pop    r31                                     \n\t"   \
+                                "pop    r30                                     \n\t"   \
+                                "pop    r29                                     \n\t"   \
+                                "pop    r28                                     \n\t"   \
+                                "pop    r27                                     \n\t"   \
+                                "pop    r26                                     \n\t"   \
+                                "pop    r25                                     \n\t"   \
+                                "pop    r24                                     \n\t"   \
+                                "pop    r23                                     \n\t"   \
+                                "pop    r22                                     \n\t"   \
+                                "pop    r21                                     \n\t"   \
+                                "pop    r20                                     \n\t"   \
+                                "pop    r19                                     \n\t"   \
+                                "pop    r18                                     \n\t"   \
+                                "pop    r17                                     \n\t"   \
+                                "pop    r16                                     \n\t"   \
+                                "pop    r15                                     \n\t"   \
+                                "pop    r14                                     \n\t"   \
+                                "pop    r13                                     \n\t"   \
+                                "pop    r12                                     \n\t"   \
+                                "pop    r11                                     \n\t"   \
+                                "pop    r10                                     \n\t"   \
+                                "pop    r9                                      \n\t"   \
+                                "pop    r8                                      \n\t"   \
+                                "pop    r7                                      \n\t"   \
+                                "pop    r6                                      \n\t"   \
+                                "pop    r5                                      \n\t"   \
+                                "pop    r4                                      \n\t"   \
+                                "pop    r3                                      \n\t"   \
+                                "pop    r2                                      \n\t"   \
+                                "pop    __zero_reg__                            \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    0x3B, __tmp_reg__                       \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    __SREG__, __tmp_reg__                   \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                             );
+#else /* if defined( __AVR_3_BYTE_PC__ ) && defined( __AVR_HAVE_RAMPZ__ ) */
+/* 2-Byte PC Restore */
+#define portRESTORE_CONTEXT()                                                           \
+        __asm__ __volatile__ (  "lds    r26, pxCurrentTCB                       \n\t"   \
+                                "lds    r27, pxCurrentTCB + 1                   \n\t"   \
+                                "ld     r28, x+                                 \n\t"   \
+                                "out    __SP_L__, r28                           \n\t"   \
+                                "ld     r29, x+                                 \n\t"   \
+                                "out    __SP_H__, r29                           \n\t"   \
+                                "pop    r31                                     \n\t"   \
+                                "pop    r30                                     \n\t"   \
+                                "pop    r29                                     \n\t"   \
+                                "pop    r28                                     \n\t"   \
+                                "pop    r27                                     \n\t"   \
+                                "pop    r26                                     \n\t"   \
+                                "pop    r25                                     \n\t"   \
+                                "pop    r24                                     \n\t"   \
+                                "pop    r23                                     \n\t"   \
+                                "pop    r22                                     \n\t"   \
+                                "pop    r21                                     \n\t"   \
+                                "pop    r20                                     \n\t"   \
+                                "pop    r19                                     \n\t"   \
+                                "pop    r18                                     \n\t"   \
+                                "pop    r17                                     \n\t"   \
+                                "pop    r16                                     \n\t"   \
+                                "pop    r15                                     \n\t"   \
+                                "pop    r14                                     \n\t"   \
+                                "pop    r13                                     \n\t"   \
+                                "pop    r12                                     \n\t"   \
+                                "pop    r11                                     \n\t"   \
+                                "pop    r10                                     \n\t"   \
+                                "pop    r9                                      \n\t"   \
+                                "pop    r8                                      \n\t"   \
+                                "pop    r7                                      \n\t"   \
+                                "pop    r6                                      \n\t"   \
+                                "pop    r5                                      \n\t"   \
+                                "pop    r4                                      \n\t"   \
+                                "pop    r3                                      \n\t"   \
+                                "pop    r2                                      \n\t"   \
+                                "pop    __zero_reg__                            \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                                "out    __SREG__, __tmp_reg__                   \n\t"   \
+                                "pop    __tmp_reg__                             \n\t"   \
+                             );
+#endif /* if defined( __AVR_3_BYTE_PC__ ) && defined( __AVR_HAVE_RAMPZ__ ) */
+
 #endif // #ifndef KRNL
